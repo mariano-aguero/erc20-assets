@@ -3,11 +3,13 @@ import { RpcClient } from "./rpc";
 import { discoverTokens } from "./discover";
 import { readTokenData } from "./readBalances";
 import { resolveDeploymentBlock } from "./deployBlock";
+import { getNativeMetadata } from "./nativeMetadata";
 
 export type Address = `0x${string}`;
 
 export type ChainConfig = {
   rpcUrl: string;
+  chainId?: number;
   maxLogRange?: number;
   fromBlock?: bigint;
   anchorContract?: Address;
@@ -19,6 +21,7 @@ export type AssetEntry = {
   balance: Hex;
   metadata: { decimals: number; name: string; symbol: string };
   type: "native" | "erc20";
+  chainId?: number;
 };
 
 function toPaddedHex(v: bigint): Hex {
@@ -47,11 +50,17 @@ export async function getAssets(owner: Address, cfg: ChainConfig): Promise<Asset
 
   const nativeBalance = BigInt(nativeBalanceHex);
   if (nativeBalance > 0n) {
+    const native = cfg.chainId !== undefined ? getNativeMetadata(cfg.chainId) : undefined;
     entries.push({
       address: null,
       balance: toPaddedHex(nativeBalance),
-      metadata: { decimals: 18, name: "", symbol: "" },
+      metadata: {
+        decimals: native?.decimals ?? 18,
+        name: native?.name ?? "",
+        symbol: native?.symbol ?? "",
+      },
       type: "native",
+      chainId: cfg.chainId,
     });
   }
 
@@ -76,6 +85,7 @@ export async function getAssets(owner: Address, cfg: ChainConfig): Promise<Asset
         symbol: t.symbol,
       },
       type: "erc20",
+      chainId: cfg.chainId,
     });
   }
   return entries;

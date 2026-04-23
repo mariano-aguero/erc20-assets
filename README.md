@@ -38,6 +38,46 @@ bun run run:getAssets
 
 ---
 
+## Multi-chain usage
+
+`getAssetsMultiChain` runs `getAssets` in parallel across multiple chains and
+returns a flat `AssetEntry[]`. Each entry carries its `chainId`, and native
+entries get the correct `name` / `symbol` for the chain (ETH, BNB, AVAX, XDAI,
+CELO — see `src/nativeMetadata.ts` for the supported set).
+
+```ts
+import { getAssetsMultiChain, type MultiChainConfig } from "wallet-get-assets";
+
+const chains: MultiChainConfig[] = [
+  { chainId: 1,     rpcUrl: process.env.RPC_ETH!,  anchorContract: "0x..." },
+  { chainId: 8453,  rpcUrl: process.env.RPC_BASE!, anchorContract: "0x..." },
+  { chainId: 42161, rpcUrl: process.env.RPC_ARB!,  anchorContract: "0x..." },
+];
+
+const entries = await getAssetsMultiChain("0xabc...", chains);
+// entries[i].chainId is always set (1 | 8453 | 42161)
+```
+
+`chainId` is required on every `MultiChainConfig`. Semantics are fail-fast:
+if any chain errors, the whole call rejects. All `getAssets` options
+(`anchorContract`, `fromBlock`, `maxLogRange`) work per-chain.
+
+Passing `chainId` to single-chain `getAssets` also populates native
+`name`/`symbol` for that chain, if supported:
+
+```ts
+const entries = await getAssets("0xabc...", {
+  chainId: 1,
+  rpcUrl: process.env.RPC_URL!,
+});
+// Native entry: { ..., metadata: { decimals: 18, name: "Ether", symbol: "ETH" }, chainId: 1 }
+```
+
+Chains without a `chainId` or with an unknown `chainId` fall back to the
+existing behavior (`name: ""`, `symbol: ""`).
+
+---
+
 ## Output shape
 
 ```ts
@@ -46,6 +86,7 @@ type AssetEntry = {
   balance: `0x${string}`;                   // 32-byte left-padded hex
   metadata: { decimals: number; name: string; symbol: string };
   type: "native" | "erc20";
+  chainId?: number;                         // set when ChainConfig.chainId is provided
 };
 ```
 
@@ -227,6 +268,55 @@ a fallback happened.
 
 ---
 
+## Supported networks
+
+Nothing is deployed on-chain by this library. `AssetScanner` is injected into
+every `eth_call` via **state override** — the bytecode lives in
+`src/scanner.bytecode.ts` and is passed to the RPC as part of the request, so
+it never touches any block or costs any gas. That makes the core pipeline
+chain-agnostic: it works on any EVM chain whose RPC satisfies one of the two
+read paths.
+
+| Path                         | What the chain / RPC needs                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| Scanner (preferred)          | RPC supports the `stateOverride` argument on `eth_call`                                    |
+| Multicall3 fallback          | `0xcA11bde05977b3631167028862bE2a173976CA11` is deployed and reachable                     |
+
+### Chains with native metadata
+
+`getAssets` and `getAssetsMultiChain` resolve the native token's `name` and
+`symbol` from `src/nativeMetadata.ts`. The registry currently covers these 16
+chains:
+
+| chainId   | Chain              | Native |
+| --------- | ------------------ | ------ |
+| 1         | Ethereum           | ETH    |
+| 11155111  | Ethereum Sepolia   | ETH    |
+| 10        | Optimism           | ETH    |
+| 11155420  | Optimism Sepolia   | ETH    |
+| 42161     | Arbitrum One       | ETH    |
+| 421614    | Arbitrum Sepolia   | ETH    |
+| 8453      | Base               | ETH    |
+| 84532     | Base Sepolia       | ETH    |
+| 59144     | Linea              | ETH    |
+| 57073     | Ink                | ETH    |
+| 763373    | Ink Sepolia        | ETH    |
+| 56        | BNB Smart Chain    | BNB    |
+| 100       | Gnosis             | XDAI   |
+| 42220     | Celo               | CELO   |
+| 43114     | Avalanche C-Chain  | AVAX   |
+| 43113     | Avalanche Fuji     | AVAX   |
+
+Other EVM chains still work for balance and ERC-20 metadata — those come from
+on-chain reads. They only lose native `name`/`symbol`, which fall back to
+empty strings. Add entries to `src/nativeMetadata.ts` to extend coverage.
+
+If a chain's RPC lacks state-override support **and** Multicall3 is not
+deployed at the canonical address, the library won't work out of the box.
+Options: deploy Multicall3 yourself (the canonical deployer is deterministic),
+override `MULTICALL3_ADDRESS` in `src/multicall3.ts`, or use an RPC that
+supports state overrides.
+
 ## Requirements for a target RPC
 
 - Serves `eth_getLogs` with `[topic0, null, topic2]` filters.
@@ -234,7 +324,7 @@ a fallback happened.
   you use `anchorContract`). Most providers do; some free/public endpoints
   don't and may 500 or return a `-32000` error.
 - Either supports state overrides on `eth_call` **or** has Multicall3 deployed
-  at the canonical address.
+  at the canonical address (see [Supported networks](#supported-networks)).
 - Returns standard JSON-RPC errors for rate limits / oversized ranges /
   unsupported methods — or at least error strings close enough to the
   existing matchers.
